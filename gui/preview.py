@@ -10,7 +10,6 @@ and the PDF exporter without a temporary file between them.
 from __future__ import annotations
 
 import io
-from pathlib import Path
 
 import matplotlib
 
@@ -19,9 +18,7 @@ matplotlib.use("Agg")  # no GUI backend: the figure is only ever rasterised
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-from geometry_engine.config import EngineConfig
 from geometry_engine.geometry.shape import Document, PathIntent
-from geometry_engine.parser import load_document
 from geometry_engine.report.report import AnalysisReport, Severity
 
 __all__ = ["render_preview"]
@@ -41,27 +38,28 @@ _MARKERS = {
 
 
 def render_preview(
-    file_path: Path | str,
+    document: Document,
     report: AnalysisReport,
-    config: EngineConfig,
+    chord_tol: float,
     *,
     dpi: int = 160,
 ) -> bytes:
     """Draw the design with finding locations and return PNG bytes.
 
     Args:
-        file_path: The file that was analysed.
+        document: The **normalised** document, as returned by
+            ``GeometryEngine.normalise`` — the geometry the analyzers measured.
+            Passing the raw parse instead produces a picture that contradicts
+            its own report: contours welding has since closed still appear open.
         report: Its report; only finding locations and severities are used.
-        config: The configuration the analysis ran with, so the drawing is
-            flattened at the same chord tolerance the measurements used.
+        chord_tol: Flattening tolerance, the same one the measurements used.
         dpi: Raster resolution. The default is comfortable on screen and still
             sharp when scaled down into the PDF.
 
     Returns:
         A PNG image as bytes.
     """
-    document = load_document(file_path, config)
-    return _render(document, report, config.tolerance.chord, dpi)
+    return _render(document, report, chord_tol, dpi)
 
 
 def _render(

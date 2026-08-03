@@ -110,7 +110,7 @@ class GeometryEngine:
                 input geometry.
         """
         path = FilePath(file_path)
-        document = self._parse(path)
+        document = self.parse(path)
         return self.analyze_document(document, only=only)
 
     def analyze_document(
@@ -125,7 +125,7 @@ class GeometryEngine:
         a document in memory and re-analyses it after each edit — never has to
         round-trip through a file.
         """
-        normalised, preprocessing_notes = self._normalise(document)
+        normalised, preprocessing_notes = self.normalise(document)
         context = self._build_context(normalised)
         timings, skipped = self._run_analyzers(context, only)
 
@@ -163,20 +163,31 @@ class GeometryEngine:
 
     # ------------------------------------------------------------------ #
     # Pipeline stages
+    #
+    # Public, not private: anything that draws, edits or exports a design has
+    # to work on the same geometry the analyzers measured, and the only way to
+    # obtain that is to run these two steps.  A consumer that skips
+    # normalisation and renders the raw parse will contradict its own report —
+    # four separate edges that welding chained into one closed rectangle still
+    # look like four open contours.
     # ------------------------------------------------------------------ #
-    def _parse(self, path: FilePath) -> Document:
-        """Read the file into the internal representation."""
+    def parse(self, path: FilePath) -> Document:
+        """Read the file into the internal representation, without analysing it."""
         parser = self.parsers.for_path(path)
         _log.info("Parsing %s with %s", path.name, type(parser).__name__)
         with log_duration(_log, f"parse {path.name}", self.config.logging.timings):
             return parser.parse(path, self.config)
 
-    def _normalise(self, document: Document) -> tuple[Document, list[DocumentNote]]:
+    def normalise(self, document: Document) -> tuple[Document, list[DocumentNote]]:
         """Apply pre-analysis normalisation: endpoint welding and auto-closing.
 
         Returns the normalised document plus notes describing what changed, so
         the report can report a repaired input rather than pretending the file
         arrived clean.
+
+        Idempotent: normalising an already-normalised document changes nothing
+        and returns no notes, so a caller that needs the geometry for its own
+        purposes can run this without disturbing the report.
         """
         preprocessing = self.config.preprocessing
         if not preprocessing.weld_endpoints or not document.paths:

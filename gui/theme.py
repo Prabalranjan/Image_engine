@@ -84,6 +84,11 @@ QMainWindow, QDialog, QMessageBox {{ background: {BG}; }}
     letter-spacing: 1px;
 }}
 #Verdict {{ font-size: 14px; font-weight: 600; }}
+#Coord {{
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    color: {MUTED};
+}}
 #FileName {{ font-size: 13px; font-weight: 600; }}
 #FilePath {{ font-size: 11px; color: {MUTED}; }}
 #Muted {{ color: {MUTED}; }}
@@ -109,6 +114,15 @@ QPushButton#Primary {{
 QPushButton#Primary:hover {{ background: {ACCENT_DARK}; border-color: {ACCENT_DARK}; }}
 QPushButton#Primary:pressed {{ background: {ACCENT_DARK}; }}
 QPushButton#Primary:disabled {{ background: {FAINT}; border-color: {FAINT}; }}
+
+QPushButton#Tool {{
+    padding: 5px 12px;
+    min-width: 34px;
+    font-size: 13px;
+    font-weight: 600;
+    color: {MUTED};
+}}
+QPushButton#Tool:hover {{ color: {ACCENT}; }}
 
 QPushButton#Chip {{
     padding: 5px 12px;

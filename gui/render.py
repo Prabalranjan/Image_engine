@@ -19,6 +19,7 @@ from geometry_engine.utils.formatting import format_duration
 from . import theme
 
 __all__ = [
+    "FINDING_LINK",
     "SEVERITY_ORDER",
     "findings_html",
     "headline_metrics",
@@ -29,6 +30,13 @@ __all__ = [
 
 #: Most severe first -- the order findings are listed and filtered in.
 SEVERITY_ORDER = ("critical", "error", "warning", "info")
+
+#: Scheme for "show me this one on the drawing" links in the issues list.  The
+#: suffix is the finding's index in ``report.findings``, which is what the canvas
+#: pins each marker under -- matching on message text would collapse the moment
+#: two findings shared wording, and eight identical TINY_HOLE messages is the
+#: normal case rather than the exotic one.
+FINDING_LINK = "finding:"
 
 
 # --------------------------------------------------------------------------- #
@@ -162,17 +170,23 @@ def findings_html(report: AnalysisReport, severities: Sequence[str] | None = Non
             except ``info``, which is provenance rather than a problem.
     """
     wanted = set(severities) if severities is not None else set(SEVERITY_ORDER) - {"info"}
-    findings = [f for f in report.findings if f.severity.value in wanted]
+    # Index against the full list, not the filtered one: the number has to
+    # address the same finding the canvas pinned, whatever the filter is.
+    findings = [
+        (index, finding)
+        for index, finding in enumerate(report.findings)
+        if finding.severity.value in wanted
+    ]
 
     if not findings:
         return _empty_state(report, bool(report.findings))
 
-    cards = [_finding_card(f) for f in findings]
+    cards = [_finding_card(finding, index) for index, finding in findings]
     recommendations = _recommendations_block(report.recommendations)
     return _page(f"{''.join(cards)}{recommendations}")
 
 
-def _finding_card(finding: Finding) -> str:
+def _finding_card(finding: Finding, index: int) -> str:
     colour = theme.severity_colour(finding.severity.value)
     meta = _finding_meta(finding)
 
@@ -194,6 +208,13 @@ def _finding_card(finding: Finding) -> str:
         rows.append(
             f'<div style="margin-top:8px; color:{theme.ACCENT_DARK};">'
             f"<b>Fix:</b> {escape(finding.recommendation)}</div>"
+        )
+    if finding.location is not None:
+        rows.append(
+            f'<div style="margin-top:8px;">'
+            f'<a href="{FINDING_LINK}{index}" '
+            f'style="color:{theme.ACCENT}; text-decoration:none;">'
+            f"Show me where →</a></div>"
         )
 
     return (

@@ -36,12 +36,26 @@ No terminal required. Double-click **`Design Checker.bat`** (or the *Design
 Checker* shortcut on the desktop), then drag an SVG or DXF onto the window.
 
 You get a manufacturing score, the numbers, every issue with its location and
-fix, and a drawing of the part with a pin in each problem. **Export JSON** for a
-machine; **Export PDF** for a printable report with the drawing embedded.
+fix, and an interactive drawing of the part with a pin in each problem.
+**Export JSON** for a machine; **Export PDF** for a printable report with the
+drawing embedded.
+
+**The design** tab is a live view, not a picture: scroll to zoom about the
+cursor, drag to pan, double-click to reframe, and read the millimetre
+coordinate under the pointer in the corner. Contours are vector items with a
+cosmetic pen, so a 0.4 mm web is still a crisp line at 200x. *Show me where →*
+on any issue jumps the view to that exact point; *Contour names* labels each
+contour with the identifier the findings cite.
 
 The window is a presentation layer over the same engine the CLI uses
 ([`gui/`](gui/)) — it runs `GeometryEngine.analyze` on a worker thread and
 renders the `AnalysisReport` it gets back, so the two can never disagree.
+
+Everything it draws comes from `GeometryEngine.normalise`, not from the raw
+parse. That distinction is load-bearing: normalisation welds separate entities
+into continuous contours, so a DXF whose outline is four `LINE`s is one closed
+rectangle by the time the analyzers see it. Drawing the raw parse instead shows
+four *open* contours next to a report that says otherwise.
 
 If double-clicking does nothing, run **`Design Checker (show errors).bat`**: same
 app, but with a console that stays open and prints what went wrong.

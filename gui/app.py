@@ -12,15 +12,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSettings, QSize, Qt, Slot
-from PySide6.QtGui import (
-    QColor,
-    QFont,
-    QFontDatabase,
-    QIcon,
-    QPainter,
-    QPen,
-    QPixmap,
-)
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -33,7 +25,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QTabWidget,
     QTextBrowser,
@@ -44,6 +35,7 @@ from PySide6.QtWidgets import (
 from geometry_engine.parser.base import supported_extensions
 
 from . import APP_NAME, APP_VERSION, exporters, render, theme
+from .canvas import DesignCanvas
 from .worker import AnalysisResult, AnalysisWorker
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -118,47 +110,6 @@ class ScoreDial(QWidget):
             f"out of 100\n{self._grade}",
         )
         painter.end()
-
-
-class ImageView(QLabel):
-    """Shows a pixmap scaled to fit, re-fitting whenever the panel resizes."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._source: QPixmap | None = None
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(QSize(240, 200))
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.setStyleSheet(f"background: {theme.CARD}; color: {theme.MUTED};")
-
-    def set_image(self, data: bytes | None, fallback: str = "") -> None:
-        """Display PNG bytes, or a message when there is no image."""
-        if not data:
-            self._source = None
-            self.setText(fallback or "No preview available.")
-            return
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(data, "PNG"):
-            self._source = None
-            self.setText("The preview could not be decoded.")
-            return
-        self._source = pixmap
-        self._rescale()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        super().resizeEvent(event)
-        self._rescale()
-
-    def _rescale(self) -> None:
-        if self._source is None:
-            return
-        self.setPixmap(
-            self._source.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
 
 
 class DropZone(QFrame):
@@ -419,16 +370,26 @@ class MainWindow(QMainWindow):
 
         self._issues_view = QTextBrowser()
         self._issues_view.setOpenExternalLinks(False)
+        self._issues_view.setOpenLinks(False)
+        self._issues_view.anchorClicked.connect(self._on_issue_link)
         issues_layout.addWidget(self._issues_view, 1)
         self._tabs.addTab(issues, "Issues")
 
-        # -- preview
+        # -- the design, interactive
         preview = QWidget()
         preview.setObjectName("TabPage")
         preview_layout = QVBoxLayout(preview)
         preview_layout.setContentsMargins(10, 10, 10, 10)
-        self._preview = ImageView()
-        preview_layout.addWidget(self._preview)
+        preview_layout.setSpacing(8)
+
+        self._canvas = DesignCanvas()
+        self._canvas.cursor_moved.connect(self._on_cursor_moved)
+        self._canvas.zoom_changed.connect(self._on_zoom_changed)
+        self._canvas.finding_picked.connect(self._on_finding_picked)
+
+        preview_layout.addWidget(self._build_canvas_toolbar())
+        preview_layout.addWidget(self._canvas, 1)
+        preview_layout.addWidget(self._build_canvas_statusbar())
         self._tabs.addTab(preview, "The design")
 
         # -- full text
@@ -445,6 +406,79 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(details, "Full report")
 
         return self._tabs
+
+    def _build_canvas_toolbar(self) -> QWidget:
+        """Zoom controls and the two display toggles, above the drawing."""
+        bar = QWidget()
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        def tool(text: str, tip: str, slot) -> QPushButton:
+            button = QPushButton(text)
+            button.setObjectName("Tool")
+            button.setToolTip(tip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(slot)
+            return button
+
+        layout.addWidget(
+            tool("Fit", "Frame the whole design (or double-click the drawing)",
+                 self._canvas.fit)
+        )
+        layout.addWidget(tool("−", "Zoom out", lambda: self._canvas.zoom_by(1 / 1.6)))  # noqa: RUF001
+        layout.addWidget(tool("+", "Zoom in", lambda: self._canvas.zoom_by(1.6)))
+
+        layout.addSpacing(10)
+
+        self._pins_toggle = QPushButton("Problem pins")
+        self._pins_toggle.setObjectName("Chip")
+        self._pins_toggle.setCheckable(True)
+        self._pins_toggle.setChecked(True)
+        self._pins_toggle.setToolTip("Show a marker at each problem")
+        self._pins_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pins_toggle.toggled.connect(self._canvas.set_pins_visible)
+        layout.addWidget(self._pins_toggle)
+
+        self._ids_toggle = QPushButton("Contour names")
+        self._ids_toggle.setObjectName("Chip")
+        self._ids_toggle.setCheckable(True)
+        self._ids_toggle.setChecked(False)
+        self._ids_toggle.setToolTip(
+            "Label each contour with the name the findings use, e.g. svg2"
+        )
+        self._ids_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ids_toggle.toggled.connect(self._canvas.set_ids_visible)
+        layout.addWidget(self._ids_toggle)
+
+        layout.addStretch(1)
+
+        self._zoom_label = QLabel("")
+        self._zoom_label.setObjectName("Muted")
+        layout.addWidget(self._zoom_label)
+        return bar
+
+    def _build_canvas_statusbar(self) -> QWidget:
+        """Cursor position and a one-line hint, below the drawing."""
+        bar = QWidget()
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(2, 0, 2, 0)
+
+        self._hint_label = QLabel(
+            "Scroll to zoom · drag to pan · double-click to fit · click a pin for detail"
+        )
+        self._hint_label.setObjectName("Muted")
+
+        self._coord_label = QLabel("")
+        self._coord_label.setObjectName("Coord")
+        self._coord_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        layout.addWidget(self._hint_label)
+        layout.addStretch(1)
+        layout.addWidget(self._coord_label)
+        return bar
 
     def _build_bottom_bar(self) -> QWidget:
         bar = QFrame()
@@ -589,10 +623,9 @@ class MainWindow(QMainWindow):
         self._fill_metrics(render.headline_metrics(report))
         self._build_filters(counts)
         self._refresh_issues()
-        self._preview.set_image(
-            result.preview_png,
-            f"No drawing available.\n{result.preview_error}".strip(),
-        )
+        self._canvas.set_design(result.document, report, result.chord_tol)
+        self._canvas.set_pins_visible(self._pins_toggle.isChecked())
+        self._canvas.set_ids_visible(self._ids_toggle.isChecked())
         self._details_view.setPlainText(result.text)
         self._tabs.setCurrentIndex(0)
 
@@ -656,6 +689,50 @@ class MainWindow(QMainWindow):
         self._issues_view.setHtml(
             render.findings_html(self._result.report, self._filter)
         )
+
+    # -- the drawing -------------------------------------------------------- #
+    @Slot(object)
+    def _on_cursor_moved(self, position) -> None:
+        if position is None:
+            self._coord_label.setText("")
+        else:
+            self._coord_label.setText(f"{position[0]:.2f}, {position[1]:.2f} mm")
+
+    @Slot(float)
+    def _on_zoom_changed(self, zoom: float) -> None:
+        self._zoom_label.setText("fit" if abs(zoom - 1.0) < 0.02 else f"{zoom:.1f}×")  # noqa: RUF001
+
+    @Slot(object, int)
+    def _on_finding_picked(self, finding, index: int) -> None:
+        """Describe the clicked pin in the status line under the drawing."""
+        colour = theme.severity_colour(finding.severity.value)
+        self._hint_label.setText(
+            f"<b style='color:{colour};'>{finding.code}</b> — {finding.message}"
+        )
+        self._hint_label.setTextFormat(Qt.TextFormat.RichText)
+
+    @Slot(object)
+    def _on_issue_link(self, url) -> None:
+        """An issue card was clicked: show that problem on the drawing.
+
+        The link carries the finding's index in the report, which is the same
+        index the canvas pinned it under -- no lookup by message text, which
+        would break the moment two findings shared wording.
+        """
+        target = url.toString()
+        if not target.startswith(render.FINDING_LINK):
+            return
+        try:
+            index = int(target[len(render.FINDING_LINK):])
+        except ValueError:
+            return
+
+        self._tabs.setCurrentIndex(1)
+        if not self._canvas.focus_finding(index):
+            self._hint_label.setText(
+                "That problem has no single location on the drawing."
+            )
+            self._hint_label.setTextFormat(Qt.TextFormat.PlainText)
 
     def _set_actions_enabled(self, enabled: bool) -> None:
         for button in (self._json_button, self._pdf_button, self._again_button):
