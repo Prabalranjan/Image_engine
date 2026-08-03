@@ -1,0 +1,262 @@
+# =============================================================================
+# Geometry Engine - default configuration
+# =============================================================================
+# Every threshold used anywhere in the engine originates here.  No analyzer is
+# permitted to hardcode a numeric limit.  Values are layered:
+#
+#     package defaults (this file)
+#         <- user file (--config my.yaml)
+#             <- CLI overrides (--set tolerance.chord=0.005)
+#
+# All lengths are in MILLIMETRES unless stated otherwise, because the internal
+# representation is always normalised to mm / Y-up.
+# =============================================================================
+
+schema_version: 1
+
+# -----------------------------------------------------------------------------
+# Numerical tolerance policy.
+# One policy object is injected into every module; nothing defines its own eps.
+# -----------------------------------------------------------------------------
+tolerance:
+  # Two points closer than this are considered coincident.  Drives endpoint
+  # welding, duplicate detection and vertex deduplication.
+  point: 0.01
+
+  # Maximum chord deviation when flattening curves to polylines.  Smaller =
+  # more accurate cut length, more memory.  Reported alongside cut length
+  # because the measurement is meaningless without it.
+  chord: 0.02
+
+  # Angular tolerance (radians) for collinearity / tangency tests.
+  angle: 0.0017453   # 0.1 degrees
+
+  # Areas below this are treated as numerically zero (slivers, degenerate rings).
+  area: 0.0001
+
+  # Pre-simplification tolerance for expensive Shapely operations (buffering,
+  # medial-axis probing).  Applied only when a ring exceeds
+  # `performance.simplify_vertex_threshold` vertices.  Recorded in the report.
+  simplify: 0.005
+
+# -----------------------------------------------------------------------------
+# Unit handling.
+# -----------------------------------------------------------------------------
+units:
+  # Internal working unit.  Do not change unless you also revalidate every
+  # machine profile below.
+  internal: mm
+
+  # SVG without a physical unit on width/height is unitless.  We must assume
+  # something; 96 user-units per inch is the CSS/SVG 1.1 reference resolution
+  # and matches Inkscape >= 0.92 and Illustrator exports.
+  svg_user_units_per_inch: 96.0
+
+  # What to assume when a DXF declares $INSUNITS = 0 (unitless).
+  dxf_assumed_unit: mm
+
+  # strict  -> raise UnitResolutionError when units cannot be determined
+  # permissive -> assume the fallbacks above and emit a UNITS_ASSUMED finding
+  mode: permissive
+
+# -----------------------------------------------------------------------------
+# Pre-processing applied before any analyzer runs.
+# -----------------------------------------------------------------------------
+preprocessing:
+  # Chain open sub-entities that share endpoints into continuous polylines.
+  # Essential: traced/exported DXFs express one contour as hundreds of LINEs.
+  weld_endpoints: true
+
+  # Radius used for endpoint welding.  Defaults to tolerance.point when null.
+  weld_tolerance: null
+
+  # Remove zero-length segments and duplicate consecutive vertices.
+  drop_degenerate: true
+
+  # Close a nearly-closed contour whose two ends are within this distance.
+  # Set to null to disable auto-closing entirely.
+  auto_close_gap: 0.05
+
+# -----------------------------------------------------------------------------
+# Analyzer thresholds.
+# -----------------------------------------------------------------------------
+analysis:
+  tiny_holes:
+    # A hole whose minimum enclosing width is below this cannot be cut cleanly:
+    # the laser kerf consumes the whole feature.
+    min_diameter: 1.5
+    # Holes below this area are reported even if their width passes.
+    min_area: 1.0
+
+  thin_features:
+    # Minimum material web thickness that survives handling and shipping.
+    min_thickness: 1.5
+    # Lower bound of the erosion-probe binary search.
+    probe_floor: 0.05
+    # Binary-search iterations.  Each iteration is one Shapely buffer op.
+    probe_iterations: 14
+    # Maximum number of thin-region locations reported (report readability).
+    max_reported_regions: 25
+
+  min_gap:
+    # Two cut contours closer than this merge into one because of kerf width.
+    # Must be > kerf.  Checked separately from thickness.
+    min_distance: 1.0
+
+  duplicates:
+    # Vertices are quantised onto a grid of this size before hashing.
+    # Should be >= tolerance.point.
+    quantisation: 0.01
+    # Two paths within this Hausdorff distance are "near duplicates".
+    near_duplicate_distance: 0.05
+    enable_near_duplicate_scan: true
+
+  open_paths:
+    # An open contour whose endpoints are this close is reported as
+    # "nearly closed" (an easy auto-repair) rather than a hard defect.
+    nearly_closed_gap: 0.5
+
+  floating_islands:
+    # Nesting depth at which material becomes an unsupported island.
+    # 0 = part, 1 = hole (slug falls out, intended), 2+ = island (defect).
+    island_depth: 2
+    # Islands with area below this are ignored as noise.
+    min_area: 0.25
+
+  connectivity:
+    # True  -> the design is expected to be a single connected piece; every
+    #          extra component is a defect.
+    # False -> multiple parts on one sheet is a valid nested layout.
+    single_piece: false
+
+  validity:
+    # Abort the pipeline when self-intersections are found?  Recommended false:
+    # we still want a report, but containment-derived metrics get flagged as
+    # unreliable.
+    fail_fast: false
+
+  acute_angles:
+    # Internal corners sharper than this trap heat and burn the material.
+    min_angle_deg: 15.0
+    max_reported: 20
+
+  sliver:
+    # Rings with area/perimeter^2 below this are degenerate slivers.
+    min_compactness: 0.0005
+
+# -----------------------------------------------------------------------------
+# Machine / material profile.  Drives cut length, pierce count and time.
+# Swap this whole block per machine; nothing in code assumes these numbers.
+# -----------------------------------------------------------------------------
+machine:
+  name: "Generic 1.5kW fiber laser / 2mm mild steel"
+
+  # Beam width removed from the material.  Affects effective part size and the
+  # minimum-gap check.
+  kerf: 0.15
+
+  # Linear cutting feed rate, mm/min.
+  cut_speed: 2200.0
+
+  # Rapid (non-cutting) traverse speed between contours, mm/min.
+  rapid_speed: 20000.0
+
+  # Time to pierce the material at the start of each contour, seconds.
+  pierce_time: 0.35
+
+  # Fixed overhead per job (load, focus, homing), seconds.
+  setup_time: 25.0
+
+  # Empirical derating for acceleration/deceleration on corners and small
+  # features.  1.0 = ideal machine.  Real machines with many small holes rarely
+  # exceed 0.75 of nominal feed.
+  acceleration_efficiency: 0.78
+
+  # Material thickness, mm.  Currently informational; used by future modules
+  # (bridge sizing, thickness optimisation).
+  material_thickness: 2.0
+
+# -----------------------------------------------------------------------------
+# Manufacturing score.
+# The score is deterministic and fully transparent: every deduction is listed
+# in the report with its rule id.  Weights are per-severity multipliers applied
+# to per-rule penalties.
+# -----------------------------------------------------------------------------
+score:
+  start: 100.0
+  floor: 0.0
+
+  severity_weight:
+    critical: 1.0
+    error: 0.8
+    warning: 0.35
+    info: 0.0
+
+  # Hard ceiling on the score while a finding of the given severity is present.
+  # Without this, a design with a single fatal defect but few other problems
+  # scores in the nineties and reads as "production ready" -- which it is not.
+  # One floating island means the part is ruined, however clean the rest is.
+  # Expressed as configuration rather than code so a shop can decide how strict
+  # its own acceptance gate should be.
+  severity_ceiling:
+    critical: 15.0
+    error: 70.0
+    warning: 100.0
+    info: 100.0
+
+  # Penalty applied per finding for a given code, and the maximum total penalty
+  # that code may contribute.  A design with 400 tiny holes should not score
+  # -3000; it should saturate.
+  penalties:
+    SELF_INTERSECTION:      { per_item: 12.0, cap: 30.0 }
+    OPEN_PATH:              { per_item: 4.0,  cap: 25.0 }
+    NEARLY_CLOSED_PATH:     { per_item: 1.0,  cap: 8.0 }
+    DUPLICATE_PATH:         { per_item: 2.0,  cap: 15.0 }
+    NEAR_DUPLICATE_PATH:    { per_item: 1.0,  cap: 8.0 }
+    FLOATING_ISLAND:        { per_item: 10.0, cap: 35.0 }
+    TINY_HOLE:              { per_item: 3.0,  cap: 20.0 }
+    THIN_FEATURE:           { per_item: 8.0,  cap: 30.0 }
+    SMALL_GAP:              { per_item: 4.0,  cap: 20.0 }
+    ACUTE_ANGLE:            { per_item: 1.0,  cap: 10.0 }
+    SLIVER_REGION:          { per_item: 2.0,  cap: 10.0 }
+    DEGENERATE_ENTITY:      { per_item: 0.5,  cap: 6.0 }
+    DISCONNECTED_COMPONENT: { per_item: 3.0,  cap: 15.0 }
+    EMPTY_DOCUMENT:         { per_item: 100.0, cap: 100.0 }
+    UNITS_ASSUMED:          { per_item: 0.0,  cap: 0.0 }
+    WELD_APPLIED:           { per_item: 0.0,  cap: 0.0 }
+    GEOMETRY_SIMPLIFIED:    { per_item: 0.0,  cap: 0.0 }
+
+  # Score bands used for the human-readable grade in the text report.
+  bands:
+    - { min: 90, label: "Production ready" }
+    - { min: 75, label: "Minor issues" }
+    - { min: 55, label: "Needs review" }
+    - { min: 30, label: "Significant rework required" }
+    - { min: 0,  label: "Not manufacturable" }
+
+# -----------------------------------------------------------------------------
+# Performance guards for large / traced inputs.
+# -----------------------------------------------------------------------------
+performance:
+  # Rings above this vertex count are pre-simplified before buffering.
+  simplify_vertex_threshold: 2000
+
+  # Skip the O(k) near-duplicate Hausdorff refinement above this path count.
+  near_duplicate_path_limit: 5000
+
+  # Hard ceiling on paths; above this the engine warns and degrades gracefully
+  # by disabling the most expensive analyzers.
+  max_paths_full_analysis: 20000
+
+  # Analyzers disabled when the ceiling above is exceeded.
+  degraded_mode_skip:
+    - thin_features
+    - min_gap
+
+# -----------------------------------------------------------------------------
+# Logging.
+# -----------------------------------------------------------------------------
+logging:
+  level: WARNING          # DEBUG | INFO | WARNING | ERROR
+  format: "%(levelname)-8s %(name)-38s %(message)s"
+  timings: false          # log per-analyzer wall time at INFO

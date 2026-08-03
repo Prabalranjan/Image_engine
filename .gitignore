@@ -1,0 +1,28 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python bytecode and build artefacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Test and coverage output
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Reports produced by the app or the CLI
+*-report.json
+*-report.pdf
+
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

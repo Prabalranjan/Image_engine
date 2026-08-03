@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="200mm" height="120mm" viewBox="0 0 200 120">
+  <title>Mounting plate</title>
+  <g inkscape:label="CUT">
+    <rect x="10" y="10" width="180" height="100" rx="8" ry="8"/>
+    <circle cx="35" cy="35" r="6"/>
+    <circle cx="165" cy="35" r="6"/>
+    <circle cx="35" cy="85" r="6"/>
+    <circle cx="165" cy="85" r="6"/>
+    <path d="M 80 45 L 120 45 L 120 75 L 80 75 Z"/>
+    <path d="M 90 55 L 110 55 L 110 65 L 90 65 Z"/>
+  </g>
+  <g inkscape:label="ENGRAVE">
+    <path d="M 60 100 C 70 90, 90 90, 100 100"/>
+  </g>
+</svg>
