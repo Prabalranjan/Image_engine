@@ -152,6 +152,30 @@ class Transform:
         """
         return cls(1.0, 0.0, 0.0, -1.0, 0.0, height)
 
+    @classmethod
+    def mirror_x(cls, axis_x: float = 0.0) -> Transform:
+        """Reflect across the vertical line ``x = axis_x`` (a horizontal flip).
+
+        Built the same way as :meth:`flip_y`'s frame conversion -- a reflection
+        is a negative scale -- except the axis is a caller-supplied position
+        rather than a fixed origin, so it can mirror a shape about its own
+        centre rather than only about ``x = 0``.
+        """
+        return (
+            cls.translation(axis_x, 0.0)
+            .compose(cls.scaling(-1.0, 1.0))
+            .compose(cls.translation(-axis_x, 0.0))
+        )
+
+    @classmethod
+    def mirror_y(cls, axis_y: float = 0.0) -> Transform:
+        """Reflect across the horizontal line ``y = axis_y`` (a vertical flip)."""
+        return (
+            cls.translation(0.0, axis_y)
+            .compose(cls.scaling(1.0, -1.0))
+            .compose(cls.translation(0.0, -axis_y))
+        )
+
     # -- algebra ----------------------------------------------------------- #
     @property
     def linear(self) -> NDArray[np.float64]:

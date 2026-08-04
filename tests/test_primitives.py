@@ -69,6 +69,28 @@ class TestTransform:
         assert Transform.scaling(1.0, -1.0).determinant < 0.0
         assert Transform.rotation(0.7).determinant > 0.0
 
+    def test_mirror_x_reflects_about_the_given_axis(self) -> None:
+        mirror = Transform.mirror_x(10.0)
+        assert mirror.apply(Point2(10.0, 5.0)) == Point2(10.0, 5.0)
+        assert mirror.apply(Point2(14.0, 5.0)) == Point2(6.0, 5.0)
+        assert mirror.determinant < 0.0
+
+    def test_mirror_y_reflects_about_the_given_axis(self) -> None:
+        mirror = Transform.mirror_y(10.0)
+        assert mirror.apply(Point2(5.0, 10.0)) == Point2(5.0, 10.0)
+        assert mirror.apply(Point2(5.0, 14.0)) == Point2(5.0, 6.0)
+        assert mirror.determinant < 0.0
+
+    def test_mirroring_a_closed_shape_reverses_its_signed_area(self) -> None:
+        square = [Point2(0, 0), Point2(4, 0), Point2(4, 4), Point2(0, 4)]
+        mirror = Transform.mirror_x(2.0)
+        mirrored = [mirror.apply(p) for p in square]
+        original_area = _signed_area(square)
+        mirrored_area = _signed_area(mirrored)
+        assert original_area > 0.0
+        assert mirrored_area < 0.0
+        assert abs(mirrored_area) == pytest.approx(abs(original_area))
+
     def test_apply_array_matches_apply_point(self) -> None:
         transform = Transform(1.5, 0.3, -0.2, 2.0, 5.0, -3.0)
         points = np.array([[0.0, 0.0], [1.0, 2.0], [-3.0, 4.0]])
@@ -281,3 +303,12 @@ class TestBeziers:
             backward = reversed_curve.point_at(float(1.0 - t))
             assert forward.x == pytest.approx(backward.x)
             assert forward.y == pytest.approx(backward.y)
+
+
+def _signed_area(points: list[Point2]) -> float:
+    """Shoelace formula, used only to check that mirroring flips winding."""
+    total = 0.0
+    for i in range(len(points)):
+        a, b = points[i], points[(i + 1) % len(points)]
+        total += a.x * b.y - b.x * a.y
+    return total / 2.0

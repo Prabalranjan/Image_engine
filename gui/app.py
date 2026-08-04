@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -32,11 +33,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from geometry_engine.config import load_config
+from geometry_engine.engine import GeometryEngine
+from geometry_engine.geometry.shape import Document
 from geometry_engine.parser.base import supported_extensions
+from geometry_engine.parser.image_reader import ImageReader
+from geometry_engine.report.formatter import render as render_report
 
-from . import APP_NAME, APP_VERSION, exporters, render, theme
+from . import APP_NAME, APP_VERSION, edits, exporters, render, theme
 from .canvas import DesignCanvas
+from .crop_dialog import CropDialog
 from .worker import AnalysisResult, AnalysisWorker
+
+#: Undo depth. A capped list rather than an unbounded one -- an editing
+#: session is a handful of clicks, not a document history, and this bounds
+#: how many past `Document`s (each an independent copy of the geometry) stay
+#: resident in memory.
+_UNDO_LIMIT = 20
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -211,6 +224,7 @@ class MainWindow(QMainWindow):
         self._worker: AnalysisWorker | None = None
         self._result: AnalysisResult | None = None
         self._filter: tuple[str, ...] | None = None
+        self._undo_stack: list[Document] = []
 
         icon = ASSETS / "icon.ico"
         if icon.exists():
@@ -386,6 +400,7 @@ class MainWindow(QMainWindow):
         self._canvas.cursor_moved.connect(self._on_cursor_moved)
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
         self._canvas.finding_picked.connect(self._on_finding_picked)
+        self._canvas.path_selected.connect(self._on_path_selected)
 
         preview_layout.addWidget(self._build_canvas_toolbar())
         preview_layout.addWidget(self._canvas, 1)
@@ -451,6 +466,32 @@ class MainWindow(QMainWindow):
         self._ids_toggle.toggled.connect(self._canvas.set_ids_visible)
         layout.addWidget(self._ids_toggle)
 
+        layout.addSpacing(10)
+
+        self._delete_button = tool(
+            "Delete", "Delete the selected contour (or press Delete)", self.delete_selected
+        )
+        self._delete_button.setEnabled(False)
+        layout.addWidget(self._delete_button)
+
+        self._flip_h_button = tool(
+            "Flip ↔",
+            "Mirror the selected contour horizontally, or the whole design if nothing is selected",
+            lambda: self.flip_selected(vertical=False),
+        )
+        layout.addWidget(self._flip_h_button)
+
+        self._flip_v_button = tool(
+            "Flip ↕",
+            "Mirror the selected contour vertically, or the whole design if nothing is selected",
+            lambda: self.flip_selected(vertical=True),
+        )
+        layout.addWidget(self._flip_v_button)
+
+        self._undo_button = tool("Undo", "Undo the last edit", self.undo_edit)
+        self._undo_button.setEnabled(False)
+        layout.addWidget(self._undo_button)
+
         layout.addStretch(1)
 
         self._zoom_label = QLabel("")
@@ -465,7 +506,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(2, 0, 2, 0)
 
         self._hint_label = QLabel(
-            "Scroll to zoom · drag to pan · double-click to fit · click a pin for detail"
+            "Scroll to zoom · drag to pan · double-click to fit · "
+            "click a contour to select it, a pin for detail"
         )
         self._hint_label.setObjectName("Muted")
 
@@ -494,6 +536,8 @@ class MainWindow(QMainWindow):
         text.addWidget(self._file_name)
         text.addWidget(self._file_path)
 
+        self._crop_button = QPushButton("Crop image…")
+        self._crop_button.clicked.connect(self.crop_image)
         self._json_button = QPushButton("Export JSON")
         self._json_button.clicked.connect(self.export_json)
         self._dxf_button = QPushButton("Export DXF")
@@ -504,7 +548,13 @@ class MainWindow(QMainWindow):
         self._again_button = QPushButton("Check another file")
         self._again_button.clicked.connect(self.browse)
 
-        for button in (self._json_button, self._dxf_button, self._pdf_button, self._again_button):
+        for button in (
+            self._crop_button,
+            self._json_button,
+            self._dxf_button,
+            self._pdf_button,
+            self._again_button,
+        ):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setEnabled(False)
 
@@ -514,6 +564,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(text)
         layout.addStretch(1)
         layout.addWidget(self._again_button)
+        layout.addWidget(self._crop_button)
         layout.addWidget(self._json_button)
         layout.addWidget(self._dxf_button)
         layout.addWidget(self._pdf_button)
@@ -587,6 +638,7 @@ class MainWindow(QMainWindow):
     def _on_success(self, result: AnalysisResult) -> None:
         self._result = result
         self._filter = None
+        self._undo_stack = []
         self._populate(result)
         self._set_actions_enabled(True)
         self._show_results()
@@ -602,7 +654,7 @@ class MainWindow(QMainWindow):
         self._error(message, detail)
 
     # -- rendering ---------------------------------------------------------- #
-    def _populate(self, result: AnalysisResult) -> None:
+    def _populate(self, result: AnalysisResult, *, preserve_view: bool = False) -> None:
         report = result.report
 
         self._file_name.setText(result.path.name)
@@ -626,11 +678,14 @@ class MainWindow(QMainWindow):
         self._fill_metrics(render.headline_metrics(report))
         self._build_filters(counts)
         self._refresh_issues()
-        self._canvas.set_design(result.document, report, result.chord_tol)
+        self._canvas.set_design(
+            result.document, report, result.chord_tol, preserve_view=preserve_view
+        )
         self._canvas.set_pins_visible(self._pins_toggle.isChecked())
         self._canvas.set_ids_visible(self._ids_toggle.isChecked())
         self._details_view.setPlainText(result.text)
-        self._tabs.setCurrentIndex(0)
+        if not preserve_view:
+            self._tabs.setCurrentIndex(0)
 
     def _fill_metrics(self, metrics: list[tuple[str, str]]) -> None:
         while self._metrics_grid.count():
@@ -737,9 +792,129 @@ class MainWindow(QMainWindow):
             )
             self._hint_label.setTextFormat(Qt.TextFormat.PlainText)
 
+    # -- editing -------------------------------------------------------------- #
+    @Slot(object)
+    def _on_path_selected(self, path_id: str | None) -> None:
+        self._delete_button.setEnabled(path_id is not None)
+
+    @Slot()
+    def delete_selected(self) -> None:
+        """Delete the selected contour, if one is selected."""
+        if self._result is None:
+            return
+        path_id = self._canvas.selected_path_id
+        if path_id is None:
+            return
+        self._apply_edit(edits.delete_path(self._result.document, path_id))
+
+    def flip_selected(self, *, vertical: bool) -> None:
+        """Mirror the selected contour, or the whole design if none is selected."""
+        if self._result is None:
+            return
+        path_id = self._canvas.selected_path_id
+        chord_tol = self._result.chord_tol
+        if path_id is not None:
+            new_document = edits.mirror_path(
+                self._result.document, path_id, vertical=vertical, chord_tol=chord_tol
+            )
+        else:
+            new_document = edits.mirror_document(
+                self._result.document, vertical=vertical, chord_tol=chord_tol
+            )
+        self._apply_edit(new_document)
+
+    @Slot()
+    def undo_edit(self) -> None:
+        """Restore the document from before the last edit."""
+        if not self._undo_stack:
+            return
+        previous = self._undo_stack.pop()
+        self._undo_button.setEnabled(bool(self._undo_stack))
+        self._apply_edit(previous, record_undo=False)
+
+    def _push_undo(self, document: Document) -> None:
+        self._undo_stack.append(document)
+        del self._undo_stack[:-_UNDO_LIMIT]
+        self._undo_button.setEnabled(True)
+
+    def _apply_edit(self, new_document: Document, *, record_undo: bool = True) -> None:
+        """Re-run analysis on an edited, already-parsed document.
+
+        Deliberately synchronous: `analyze_document` re-runs the analyzers on
+        geometry that is already traced/parsed, which is far cheaper than the
+        original `AnalysisWorker` run (no file I/O, no image tracing), so this
+        stays on the main thread rather than adding a second worker class. If
+        this ever proves slow on very large designs, it can move to a
+        background worker later using `AnalysisWorker`'s own pattern.
+        """
+        if self._result is None:
+            return
+        if record_undo:
+            self._push_undo(self._result.document)
+
+        config = load_config()
+        engine = GeometryEngine(config=config)
+        try:
+            report = engine.analyze_document(new_document)
+            document, _ = engine.normalise(new_document)
+            text = render_report(report, "text", verbose=False)
+        except Exception as exc:
+            self._error("Could not apply the edit", f"{type(exc).__name__}: {exc}")
+            return
+
+        from .preview import render_preview
+
+        try:
+            preview_png = render_preview(document, report, config.tolerance.chord)
+            preview_error = ""
+        except Exception:
+            preview_png = None
+            preview_error = traceback.format_exc(limit=1).strip().splitlines()[-1]
+
+        self._result = AnalysisResult(
+            self._result.path, report, document, config.tolerance.chord, text, preview_png, preview_error
+        )
+        self._filter = None
+        self._populate(self._result, preserve_view=True)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.key() == Qt.Key.Key_Delete and self._canvas.selected_path_id is not None:
+            self.delete_selected()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _set_actions_enabled(self, enabled: bool) -> None:
-        for button in (self._json_button, self._dxf_button, self._pdf_button, self._again_button):
+        for button in (
+            self._json_button,
+            self._dxf_button,
+            self._pdf_button,
+            self._again_button,
+            self._flip_h_button,
+            self._flip_v_button,
+        ):
             button.setEnabled(enabled)
+        if enabled:
+            self._delete_button.setEnabled(self._canvas.selected_path_id is not None)
+            self._undo_button.setEnabled(bool(self._undo_stack))
+            is_image = (
+                self._result is not None
+                and self._result.path.suffix.lower() in ImageReader.extensions
+            )
+            self._crop_button.setEnabled(is_image)
+        else:
+            self._delete_button.setEnabled(False)
+            self._undo_button.setEnabled(False)
+            self._crop_button.setEnabled(False)
+
+    @Slot()
+    def crop_image(self) -> None:
+        """Open the crop tool on the currently-loaded image, then re-analyse it."""
+        if self._result is None:
+            return
+        dialog = CropDialog(self._result.path, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.cropped_path is not None:
+            self.analyse(dialog.cropped_path)
 
     # -- exporting ---------------------------------------------------------- #
     @Slot()

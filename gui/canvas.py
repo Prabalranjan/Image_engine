@@ -48,6 +48,15 @@ _OPEN = "#e8a33d"
 _ENGRAVE = "#5f9e5f"
 _GUIDE = "#c3ccd6"
 
+#: Highlight colour for the selected contour. Deliberately not one of the
+#: severity colours (`theme.SEVERITY`): selection is an editing concept, not a
+#: manufacturing verdict, and reusing "error" red would read as a defect.
+_SELECTED = "#a855f7"
+
+#: Screen-pixel movement, press to release, below which a click is treated as
+#: a selection tap rather than the start/end of a pan drag.
+_CLICK_DRAG_THRESHOLD = 4.0
+
 #: Zoom limits, as a scale factor relative to "the whole part fits the window".
 _MIN_ZOOM = 0.4
 _MAX_ZOOM = 4000.0
@@ -105,11 +114,15 @@ class DesignCanvas(QGraphicsView):
         zoom_changed: The current magnification, as a multiple of fit-to-window.
         finding_picked: A finding the user clicked, with its index in the
             report's finding list.
+        path_selected: The id of the contour the user clicked, or ``None`` when
+            the selection was cleared (clicking empty space, or a fresh
+            ``set_design`` call).
     """
 
     cursor_moved = Signal(object)
     zoom_changed = Signal(float)
     finding_picked = Signal(object, int)
+    path_selected = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -135,6 +148,10 @@ class DesignCanvas(QGraphicsView):
 
         self._pins: list[_Pin] = []
         self._id_labels: list[QGraphicsItem] = []
+        self._path_items: dict[str, QGraphicsPathItem] = {}
+        self._document: Document | None = None
+        self._selected_path_id: str | None = None
+        self._press_pos: QPointF | None = None
         self._content = QRectF()
         self._fit_scale = 1.0
         self._empty_message = "No design loaded."
@@ -149,11 +166,27 @@ class DesignCanvas(QGraphicsView):
         document: Document | None,
         report: AnalysisReport | None,
         chord_tol: float,
+        *,
+        preserve_view: bool = False,
     ) -> None:
-        """Draw a document and pin its findings. ``None`` clears the view."""
+        """Draw a document and pin its findings. ``None`` clears the view.
+
+        Args:
+            preserve_view: When ``True``, skip the auto-fit at the end, so an
+                edit-triggered redraw (delete, mirror) doesn't reset the pan/
+                zoom a fresh file load intentionally does. The selection is
+                always cleared on a rebuild -- a deleted path's id no longer
+                exists, and re-deriving "is the old selection still valid and
+                where did it move to" isn't worth the complexity for what this
+                buys.
+        """
         self._scene.clear()
         self._pins = []
         self._id_labels = []
+        self._path_items = {}
+        self._document = document
+        self._selected_path_id = None
+        self.path_selected.emit(None)
 
         if document is None or not document.paths:
             self._content = QRectF()
@@ -166,7 +199,8 @@ class DesignCanvas(QGraphicsView):
 
         self._content = self._scene.itemsBoundingRect()
         self._scene.setSceneRect(self._content.adjusted(-50, -50, 50, 50))
-        self.fit()
+        if not preserve_view:
+            self.fit()
 
     def _draw_contours(self, document: Document, chord_tol: float) -> None:
         for path in document.paths:
@@ -178,19 +212,12 @@ class DesignCanvas(QGraphicsView):
             for x, y in points[1:]:
                 painter_path.lineTo(x, y)
 
-            colour, width, dashed = _style_for(path)
             item = QGraphicsPathItem(painter_path)
-            pen = QPen(QColor(colour), width)
-            # A cosmetic pen keeps the stroke at a fixed screen width, so zooming
-            # in reveals detail instead of inflating every line into a slab.
-            pen.setCosmetic(True)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            if dashed:
-                pen.setStyle(Qt.PenStyle.DashLine)
-            item.setPen(pen)
+            _apply_style(item, path, selected=False)
+            item.setData(0, path.id)
             item.setToolTip(f"{path.id} · {path.layer} · {path.intent.name.lower()}")
             self._scene.addItem(item)
+            self._path_items[path.id] = item
 
             label = QGraphicsSimpleTextItem(path.id)
             label.setBrush(QBrush(QColor(theme.FAINT)))
@@ -288,6 +315,34 @@ class DesignCanvas(QGraphicsView):
         for label in self._id_labels:
             label.setVisible(visible)
 
+    @property
+    def selected_path_id(self) -> str | None:
+        """The id of the currently-selected contour, or ``None``."""
+        return self._selected_path_id
+
+    def select_path(self, path_id: str | None) -> None:
+        """Select a contour by id, or clear the selection with ``None``.
+
+        Restyling both the outgoing and incoming item is cheap -- two pen
+        assignments -- so there's no need to redraw the scene for a selection
+        change the way an edit does.
+        """
+        if path_id == self._selected_path_id:
+            return
+        if self._selected_path_id is not None:
+            self._restyle(self._selected_path_id, selected=False)
+        self._selected_path_id = path_id
+        if path_id is not None:
+            self._restyle(path_id, selected=True)
+        self.path_selected.emit(path_id)
+
+    def _restyle(self, path_id: str, *, selected: bool) -> None:
+        item = self._path_items.get(path_id)
+        path = self._document.get(path_id) if self._document is not None else None
+        if item is None or path is None:
+            return
+        _apply_style(item, path, selected=selected)
+
     def has_content(self) -> bool:
         """Whether there is a design drawn."""
         return not self._content.isEmpty()
@@ -324,7 +379,22 @@ class DesignCanvas(QGraphicsView):
                 self.finding_picked.emit(item.finding, item.index)
                 event.accept()
                 return
+            # Not a pin: this might be the start of a pan drag, or a click
+            # selecting a contour. Which one it was is only known on release.
+            self._press_pos = event.position()
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton or self._press_pos is None:
+            return
+        moved = (event.position() - self._press_pos).manhattanLength()
+        self._press_pos = None
+        if moved > _CLICK_DRAG_THRESHOLD:
+            return  # A pan, not a click.
+        item = self.itemAt(event.position().toPoint())
+        path_id = item.data(0) if isinstance(item, QGraphicsPathItem) else None
+        self.select_path(path_id)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -365,3 +435,20 @@ def _style_for(path) -> tuple[str, float, bool]:
     if not path.closed:
         return _OPEN, 2.2, False
     return _MATERIAL, 1.6, False
+
+
+def _apply_style(item: QGraphicsPathItem, path, *, selected: bool) -> None:
+    """Pen a contour item, overriding its normal colour/width when selected."""
+    colour, width, dashed = _style_for(path)
+    if selected:
+        colour, width, dashed = _SELECTED, max(width + 1.0, 2.6), False
+
+    pen = QPen(QColor(colour), width)
+    # A cosmetic pen keeps the stroke at a fixed screen width, so zooming in
+    # reveals detail instead of inflating every line into a slab.
+    pen.setCosmetic(True)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    if dashed:
+        pen.setStyle(Qt.PenStyle.DashLine)
+    item.setPen(pen)
