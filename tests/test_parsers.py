@@ -29,7 +29,7 @@ class TestRegistry:
     def test_both_formats_are_registered(self) -> None:
         assert ".svg" in supported_extensions()
         assert ".dxf" in supported_extensions()
-        assert set(registry.formats()) == {"svg", "dxf"}
+        assert set(registry.formats()) == {"svg", "dxf", "image"}
 
     def test_unknown_extension_is_rejected(self, tmp_path: FilePath) -> None:
         target = tmp_path / "design.ai"

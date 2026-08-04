@@ -14,12 +14,14 @@ from pathlib import Path
 from PySide6.QtCore import QMarginsF, QSizeF, QUrl
 from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
 
+from geometry_engine.exporter import write_dxf
+from geometry_engine.geometry.shape import Document
 from geometry_engine.report.formatter import render
 from geometry_engine.report.report import AnalysisReport
 
 from .render import pdf_html
 
-__all__ = ["default_stem", "export_json", "export_pdf", "export_text"]
+__all__ = ["default_stem", "export_dxf", "export_json", "export_pdf", "export_text"]
 
 #: Printing at screen resolution keeps HTML pixel sizes meaningful; the text is
 #: drawn as vectors either way, and the embedded PNG is stored at its own
@@ -42,6 +44,11 @@ def export_json(report: AnalysisReport, destination: Path) -> None:
 def export_text(text: str, destination: Path) -> None:
     """Write the console-style report verbatim."""
     Path(destination).write_text(text, encoding="utf-8")
+
+
+def export_dxf(document: Document, destination: Path) -> None:
+    """Write the analysed (normalised) geometry as a manufacturing DXF."""
+    write_dxf(document, destination)
 
 
 def export_pdf(

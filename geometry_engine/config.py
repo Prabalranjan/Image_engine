@@ -39,6 +39,7 @@ from .exceptions import ConfigurationError
 __all__ = [
     "AnalysisConfig",
     "EngineConfig",
+    "ImagingConfig",
     "MachineConfig",
     "PenaltyRule",
     "PerformanceConfig",
@@ -187,6 +188,45 @@ class SliverConfig:
     min_compactness: float = 0.0005
 
 
+# --------------------------------------------------------------------------- #
+# Imaging (raster-to-vector) pipeline
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True, slots=True)
+class ImagingConfig:
+    """Thresholds for the image-to-Document pipeline (:mod:`geometry_engine.imaging`).
+
+    ``repair_target_width`` is deliberately separate from
+    ``analysis.thin_features.min_thickness`` rather than reusing it directly: the
+    same engine validates hand-drawn DXF/SVG (where 1.5 mm is a reasonable general
+    default) and traced images destined for a specific material (where a shop
+    might require 4 mm steel webs). Leaving it ``None`` falls back to
+    ``analysis.thin_features.min_thickness`` so the two never silently disagree
+    unless a caller explicitly asks them to.
+    """
+
+    assumed_dpi: float = 96.0
+    fill_polarity: str = "dark"
+    speckle_min_area_mm2: float = 0.3
+    fit_tolerance_mm: float = 0.15
+    corner_angle_threshold_deg: float = 25.0
+    repair_target_width: float | None = None
+    repair_safety_factor: float = 1.15
+    repair_max_iterations: int = 8
+    max_image_dimension: int = 4000
+
+    def __post_init__(self) -> None:
+        if self.fill_polarity not in {"dark", "light"}:
+            raise ConfigurationError(
+                f"imaging.fill_polarity must be 'dark' or 'light' (got {self.fill_polarity!r})"
+            )
+        if self.assumed_dpi <= 0:
+            raise ConfigurationError("imaging.assumed_dpi must be > 0")
+        if self.repair_max_iterations < 1:
+            raise ConfigurationError("imaging.repair_max_iterations must be >= 1")
+        if self.repair_target_width is not None and self.repair_target_width <= 0:
+            raise ConfigurationError("imaging.repair_target_width must be > 0 when set")
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisConfig:
     """Container for per-analyzer thresholds.
@@ -324,6 +364,7 @@ class EngineConfig:
     units: UnitsConfig = field(default_factory=UnitsConfig)
     preprocessing: PreprocessingConfig = field(default_factory=PreprocessingConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
+    imaging: ImagingConfig = field(default_factory=ImagingConfig)
     machine: MachineConfig = field(default_factory=MachineConfig)
     score: ScoreConfig = field(default_factory=ScoreConfig)
     performance: PerformanceConfig = field(default_factory=PerformanceConfig)
@@ -562,6 +603,7 @@ _ANNOTATION_REGISTRY: dict[str, Any] = {
     "ValidityConfig": ValidityConfig,
     "AcuteAnglesConfig": AcuteAnglesConfig,
     "SliverConfig": SliverConfig,
+    "ImagingConfig": ImagingConfig,
     "MachineConfig": MachineConfig,
     "ScoreConfig": ScoreConfig,
     "PenaltyRule": PenaltyRule,

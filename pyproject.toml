@@ -26,6 +26,9 @@ dependencies = [
     "networkx>=3.2",
     "svgpathtools>=1.6",
     "PyYAML>=6.0",
+    "opencv-python-headless>=4.9",
+    "Pillow>=10.0",
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]

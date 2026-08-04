@@ -26,11 +26,13 @@ from .base import (
     supported_extensions,
 )
 from .dxf_reader import DxfReader
+from .image_reader import ImageReader
 from .svg_reader import SvgReader
 
 __all__ = [
     "DocumentParser",
     "DxfReader",
+    "ImageReader",
     "ParserRegistry",
     "SvgReader",
     "get_parser_for",

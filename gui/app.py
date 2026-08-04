@@ -496,13 +496,15 @@ class MainWindow(QMainWindow):
 
         self._json_button = QPushButton("Export JSON")
         self._json_button.clicked.connect(self.export_json)
+        self._dxf_button = QPushButton("Export DXF")
+        self._dxf_button.clicked.connect(self.export_dxf)
         self._pdf_button = QPushButton("Export PDF")
         self._pdf_button.setObjectName("Primary")
         self._pdf_button.clicked.connect(self.export_pdf)
         self._again_button = QPushButton("Check another file")
         self._again_button.clicked.connect(self.browse)
 
-        for button in (self._json_button, self._pdf_button, self._again_button):
+        for button in (self._json_button, self._dxf_button, self._pdf_button, self._again_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setEnabled(False)
 
@@ -513,6 +515,7 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         layout.addWidget(self._again_button)
         layout.addWidget(self._json_button)
+        layout.addWidget(self._dxf_button)
         layout.addWidget(self._pdf_button)
         return bar
 
@@ -735,7 +738,7 @@ class MainWindow(QMainWindow):
             self._hint_label.setTextFormat(Qt.TextFormat.PlainText)
 
     def _set_actions_enabled(self, enabled: bool) -> None:
-        for button in (self._json_button, self._pdf_button, self._again_button):
+        for button in (self._json_button, self._dxf_button, self._pdf_button, self._again_button):
             button.setEnabled(enabled)
 
     # -- exporting ---------------------------------------------------------- #
@@ -749,6 +752,19 @@ class MainWindow(QMainWindow):
             return
         self._save(
             lambda: exporters.export_json(self._result.report, destination),
+            destination,
+        )
+
+    @Slot()
+    def export_dxf(self) -> None:
+        """Save the analysed geometry as a manufacturing-ready DXF."""
+        if self._result is None:
+            return
+        destination = self._ask_where("DXF file", "dxf", "DXF files (*.dxf)")
+        if destination is None:
+            return
+        self._save(
+            lambda: exporters.export_dxf(self._result.document, destination),
             destination,
         )
 

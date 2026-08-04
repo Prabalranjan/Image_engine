@@ -261,6 +261,55 @@ def unitless_dxf_file(tmp_path: FilePath) -> FilePath:
 
 
 # --------------------------------------------------------------------------- #
+# Synthetic raster images (imaging pipeline tests)
+# --------------------------------------------------------------------------- #
+def _save_png(image, tmp_path: FilePath, name: str, dpi: tuple[int, int] = (96, 96)) -> FilePath:
+    path = tmp_path / name
+    image.save(path, dpi=dpi)
+    return path
+
+
+@pytest.fixture
+def donut_image(tmp_path: FilePath) -> FilePath:
+    """A filled square with a circular hole -- one outline, one void, no defects."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([40, 40, 360, 360], fill="black")
+    draw.ellipse([150, 150, 250, 250], fill="white")
+    return _save_png(image, tmp_path, "donut.png")
+
+
+@pytest.fixture
+def thin_neck_image(tmp_path: FilePath) -> FilePath:
+    """Two blocks joined by a neck narrower than any plausible target width."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (400, 200), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([20, 20, 150, 180], fill="black")
+    draw.rectangle([250, 20, 380, 180], fill="black")
+    # At 96 DPI, 1 px = 25.4/96 = 0.2646 mm, so a 3 px neck is ~0.79 mm --
+    # comfortably under a 4 mm target width.
+    draw.rectangle([150, 95, 250, 98], fill="black")
+    return _save_png(image, tmp_path, "thin_neck.png")
+
+
+@pytest.fixture
+def island_image(tmp_path: FilePath) -> FilePath:
+    """An outer ring with a fully enclosed dot inside it -- a floating island."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse([40, 40, 360, 360], fill="black")
+    draw.ellipse([120, 120, 280, 280], fill="white")
+    draw.ellipse([170, 170, 230, 230], fill="black")
+    return _save_png(image, tmp_path, "island.png")
+
+
+# --------------------------------------------------------------------------- #
 # Assertion helpers
 # --------------------------------------------------------------------------- #
 def approx_equal(a: float, b: float, tol: float = 1e-6) -> bool:

@@ -145,6 +145,53 @@ analysis:
     min_compactness: 0.0005
 
 # -----------------------------------------------------------------------------
+# Image-to-vector pipeline (geometry_engine.imaging / the ImageReader parser).
+# Governs only how a raster image is turned into a Document; the manufacturing
+# thresholds above still govern whether the result passes.
+# -----------------------------------------------------------------------------
+imaging:
+  # DPI assumed when an image carries no physical-size metadata.  Recorded as
+  # an ASSUMED unit resolution, same as an SVG with no viewBox.
+  assumed_dpi: 96.0
+
+  # Which pixel intensity is material: "dark" (ink/silhouette) or "light".
+  fill_polarity: dark
+
+  # Connected components below this area, after thresholding, are treated as
+  # scan/compression noise and dropped before contour extraction.
+  speckle_min_area_mm2: 0.3
+
+  # Maximum deviation allowed when fitting a traced polyline to a line, circular
+  # arc, or Bezier curve. Larger = fewer, cleaner primitives; smaller = tighter
+  # tracing of noisy source art.
+  fit_tolerance_mm: 0.15
+
+  # Curvature turn angle, in degrees, above which a traced polyline vertex is
+  # treated as a corner (segment boundary) rather than part of a smooth curve.
+  corner_angle_threshold_deg: 25.0
+
+  # Minimum material width the repair loop targets. `null` falls back to
+  # analysis.thin_features.min_thickness, so a run doesn't need two numbers to
+  # agree by hand. Set this explicitly (e.g. 4.0 for structural steel wall art)
+  # without touching the general DXF/SVG validation threshold above.
+  repair_target_width: null
+
+  # A widened region is grown to `target * safety_factor`, not exactly to
+  # target, so floating-point/Shapely rounding cannot leave it a hair under.
+  repair_safety_factor: 1.15
+
+  # Bounded probe-repair-reprobe cycles before giving up and surfacing whatever
+  # thin regions remain to the normal validation report. Each pass patches
+  # exactly the flagged location, so a neck far below target width can take
+  # several passes to fully widen -- cheap (one buffer/union per pass) and
+  # still bounded.
+  repair_max_iterations: 8
+
+  # Images wider or taller than this (pixels) are rejected rather than silently
+  # processed for minutes; scale the source down first.
+  max_image_dimension: 4000
+
+# -----------------------------------------------------------------------------
 # Machine / material profile.  Drives cut length, pierce count and time.
 # Swap this whole block per machine; nothing in code assumes these numbers.
 # -----------------------------------------------------------------------------
