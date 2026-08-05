@@ -401,6 +401,10 @@ class MainWindow(QMainWindow):
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
         self._canvas.finding_picked.connect(self._on_finding_picked)
         self._canvas.path_selected.connect(self._on_path_selected)
+        self._canvas.node_moved.connect(self._on_node_moved)
+        self._canvas.node_deleted.connect(self._on_node_deleted)
+        self._canvas.node_inserted.connect(self._on_node_inserted)
+        self._canvas.segment_erased.connect(self._on_segment_erased)
 
         preview_layout.addWidget(self._build_canvas_toolbar())
         preview_layout.addWidget(self._canvas, 1)
@@ -465,6 +469,29 @@ class MainWindow(QMainWindow):
         self._ids_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ids_toggle.toggled.connect(self._canvas.set_ids_visible)
         layout.addWidget(self._ids_toggle)
+
+        self._node_edit_toggle = QPushButton("Edit Nodes ✜")
+        self._node_edit_toggle.setObjectName("Chip")
+        self._node_edit_toggle.setCheckable(True)
+        self._node_edit_toggle.setChecked(False)
+        self._node_edit_toggle.setToolTip(
+            "Show vertex handles on selected contour · drag to move, double-click "
+            "a handle to delete, double-click the line to insert a node"
+        )
+        self._node_edit_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._node_edit_toggle.toggled.connect(self._canvas.set_node_edit_mode)
+        layout.addWidget(self._node_edit_toggle)
+
+        self._erase_toggle = QPushButton("Erase ✂")
+        self._erase_toggle.setObjectName("Chip")
+        self._erase_toggle.setCheckable(True)
+        self._erase_toggle.setChecked(False)
+        self._erase_toggle.setToolTip(
+            "Click a line to erase that portion of it (splits or opens the contour)"
+        )
+        self._erase_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._erase_toggle.toggled.connect(self._canvas.set_erase_mode)
+        layout.addWidget(self._erase_toggle)
 
         layout.addSpacing(10)
 
@@ -806,6 +833,34 @@ class MainWindow(QMainWindow):
         if path_id is None:
             return
         self._apply_edit(edits.delete_path(self._result.document, path_id))
+
+    @Slot(str, int, object)
+    def _on_node_moved(self, path_id: str, node_index: int, new_pos) -> None:
+        if self._result is None:
+            return
+        new_doc = edits.move_path_node(self._result.document, path_id, node_index, new_pos)
+        self._apply_edit(new_doc)
+
+    @Slot(str, int)
+    def _on_node_deleted(self, path_id: str, node_index: int) -> None:
+        if self._result is None:
+            return
+        new_doc = edits.delete_node_from_path(self._result.document, path_id, node_index)
+        self._apply_edit(new_doc)
+
+    @Slot(str, int, object)
+    def _on_node_inserted(self, path_id: str, segment_index: int, split_point) -> None:
+        if self._result is None:
+            return
+        new_doc = edits.insert_node_into_path(self._result.document, path_id, segment_index, split_point)
+        self._apply_edit(new_doc)
+
+    @Slot(str, int)
+    def _on_segment_erased(self, path_id: str, segment_index: int) -> None:
+        if self._result is None:
+            return
+        new_doc = edits.erase_segment(self._result.document, path_id, segment_index)
+        self._apply_edit(new_doc)
 
     def flip_selected(self, *, vertical: bool) -> None:
         """Mirror the selected contour, or the whole design if none is selected."""

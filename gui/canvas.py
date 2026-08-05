@@ -35,10 +35,11 @@ from PySide6.QtWidgets import (
     QGraphicsView,
 )
 
+from geometry_engine.geometry.primitives import Point2
 from geometry_engine.geometry.shape import Document, PathIntent
 from geometry_engine.report.report import AnalysisReport, Finding
 
-from . import theme
+from . import edits, theme
 
 __all__ = ["DesignCanvas"]
 
@@ -62,6 +63,38 @@ _MIN_ZOOM = 0.4
 _MAX_ZOOM = 4000.0
 
 _WHEEL_STEP = 1.18
+
+#: Samples per segment when hunting for the closest point on a contour to a
+#: click -- enough to keep the found point visually snapped to a curved
+#: segment, cheap enough to run on every double-click/erase-click.
+_NEAREST_POINT_STEPS = 24
+
+
+def _nearest_segment(path, point: QPointF) -> tuple[int, Point2] | None:
+    """The (segment_index, point-on-segment) closest to a scene position.
+
+    Samples each segment's analytic curve rather than its flattened polyline,
+    so the returned point lies exactly on the true geometry regardless of
+    ``chord_tol`` -- important for inserting a node that doesn't itself
+    introduce a kink.
+    """
+    best_index: int | None = None
+    best_point: Point2 | None = None
+    best_dist = float("inf")
+    for index, segment in enumerate(path.segments):
+        for step in range(_NEAREST_POINT_STEPS + 1):
+            t = step / _NEAREST_POINT_STEPS
+            candidate = segment.point_at(t)
+            dx = candidate.x - point.x()
+            dy = candidate.y - point.y()
+            dist = dx * dx + dy * dy
+            if dist < best_dist:
+                best_dist = dist
+                best_index = index
+                best_point = candidate
+    if best_index is None or best_point is None:
+        return None
+    return best_index, best_point
 
 
 @dataclass(frozen=True)
@@ -105,6 +138,82 @@ class _PinItem(QGraphicsEllipseItem):
         super().hoverLeaveEvent(event)
 
 
+class _NodeHandleItem(QGraphicsEllipseItem):
+    """An interactive node handle that can be dragged to move a vertex.
+
+    Drag is implemented manually rather than via ``ItemIsMovable`` because
+    ``ItemIgnoresTransformations`` combined with the view's Y-flip
+    (``scale(1, -1)``) breaks Qt's internal drag coordinate mapping — the
+    mouse delta gets computed in device pixels but applied in scene
+    coordinates, inverting the Y axis.  Handling ``mouseMoveEvent``
+    ourselves and using ``event.scenePos()`` sidesteps the issue entirely.
+    """
+
+    def __init__(self, path_id: str, node_index: int, pos: Point2, canvas: DesignCanvas, radius: float = 6.0) -> None:
+        super().__init__(-radius, -radius, radius * 2, radius * 2)
+        self.path_id = path_id
+        self.node_index = node_index
+        self._canvas = canvas
+        self._dragging = False
+        self._drag_start_scene: QPointF | None = None
+        self._orig_scene_pos: QPointF | None = None
+        self.setPos(pos.x, pos.y)
+        self.setBrush(QBrush(QColor("#f59e0b")))
+        self.setPen(QPen(QColor("#ffffff"), 1.8))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setZValue(20)
+        self.setAcceptHoverEvents(True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setToolTip(
+            f"Node {node_index} on {path_id}\n"
+            "Drag to move · Double-click to delete · Double-click the line to add a node"
+        )
+
+    def hoverEnterEvent(self, event) -> None:
+        self.setBrush(QBrush(QColor("#fbbf24")))
+        self.setPen(QPen(QColor("#ffffff"), 2.4))
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event) -> None:
+        self.setBrush(QBrush(QColor("#f59e0b")))
+        self.setPen(QPen(QColor("#ffffff"), 1.8))
+        super().hoverLeaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._drag_start_scene = event.scenePos()
+            self._orig_scene_pos = self.pos()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and self._drag_start_scene is not None and self._orig_scene_pos is not None:
+            delta = event.scenePos() - self._drag_start_scene
+            new_pos = self._orig_scene_pos + delta
+            self.setPos(new_pos)
+            self._canvas._on_node_handle_moving(self.path_id, self.node_index, new_pos)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._canvas._on_node_handle_released(self.path_id, self.node_index, self.pos())
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._canvas.node_deleted.emit(self.path_id, self.node_index)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class DesignCanvas(QGraphicsView):
     """Pan/zoom view of one design with its findings pinned on it.
 
@@ -117,12 +226,22 @@ class DesignCanvas(QGraphicsView):
         path_selected: The id of the contour the user clicked, or ``None`` when
             the selection was cleared (clicking empty space, or a fresh
             ``set_design`` call).
+        node_moved: A vertex moved (path_id, node_index, new_Point2).
+        node_deleted: A vertex double-clicked for deletion (path_id, node_index).
+        node_inserted: The line was double-clicked in node-edit mode to add a
+            vertex (path_id, segment_index, split_point as Point2).
+        segment_erased: The line was clicked in erase mode to remove that
+            portion of it (path_id, segment_index).
     """
 
     cursor_moved = Signal(object)
     zoom_changed = Signal(float)
     finding_picked = Signal(object, int)
     path_selected = Signal(object)
+    node_moved = Signal(str, int, object)
+    node_deleted = Signal(str, int)
+    node_inserted = Signal(str, int, object)
+    segment_erased = Signal(str, int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -148,9 +267,13 @@ class DesignCanvas(QGraphicsView):
 
         self._pins: list[_Pin] = []
         self._id_labels: list[QGraphicsItem] = []
+        self._node_handles: list[_NodeHandleItem] = []
         self._path_items: dict[str, QGraphicsPathItem] = {}
         self._document: Document | None = None
+        self._chord_tol: float = 0.1
         self._selected_path_id: str | None = None
+        self._node_edit_mode: bool = False
+        self._erase_mode: bool = False
         self._press_pos: QPointF | None = None
         self._content = QRectF()
         self._fit_scale = 1.0
@@ -169,28 +292,22 @@ class DesignCanvas(QGraphicsView):
         *,
         preserve_view: bool = False,
     ) -> None:
-        """Draw a document and pin its findings. ``None`` clears the view.
+        """Draw a document and pin its findings. ``None`` clears the view."""
+        old_selected = self._selected_path_id if preserve_view else None
 
-        Args:
-            preserve_view: When ``True``, skip the auto-fit at the end, so an
-                edit-triggered redraw (delete, mirror) doesn't reset the pan/
-                zoom a fresh file load intentionally does. The selection is
-                always cleared on a rebuild -- a deleted path's id no longer
-                exists, and re-deriving "is the old selection still valid and
-                where did it move to" isn't worth the complexity for what this
-                buys.
-        """
         self._scene.clear()
         self._pins = []
         self._id_labels = []
+        self._node_handles = []
         self._path_items = {}
         self._document = document
+        self._chord_tol = chord_tol
         self._selected_path_id = None
-        self.path_selected.emit(None)
 
         if document is None or not document.paths:
             self._content = QRectF()
             self._show_placeholder()
+            self.path_selected.emit(None)
             return
 
         self._draw_contours(document, chord_tol)
@@ -201,6 +318,14 @@ class DesignCanvas(QGraphicsView):
         self._scene.setSceneRect(self._content.adjusted(-50, -50, 50, 50))
         if not preserve_view:
             self.fit()
+
+        if old_selected is not None and document.get(old_selected) is not None:
+            self.select_path(old_selected)
+        elif old_selected is not None and document.paths:
+            # Fall back to first path if ID changed post-welding
+            self.select_path(document.paths[0].id)
+        else:
+            self.path_selected.emit(None)
 
     def _draw_contours(self, document: Document, chord_tol: float) -> None:
         for path in document.paths:
@@ -320,6 +445,96 @@ class DesignCanvas(QGraphicsView):
         """The id of the currently-selected contour, or ``None``."""
         return self._selected_path_id
 
+    def set_node_edit_mode(self, enabled: bool) -> None:
+        """Enable or disable node/vertex handle overlays on the selected contour."""
+        self._node_edit_mode = enabled
+        if enabled:
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        else:
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self._update_node_handles()
+
+    def set_erase_mode(self, enabled: bool) -> None:
+        """Enable or disable click-to-erase-a-segment on any contour."""
+        self._erase_mode = enabled
+        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+
+    def _update_node_handles(self) -> None:
+        """Render or remove vertex handle items for the currently selected contour."""
+        for handle in self._node_handles:
+            self._scene.removeItem(handle)
+        self._node_handles = []
+
+        if not self._node_edit_mode or self._selected_path_id is None or self._document is None:
+            return
+
+        path = self._document.get(self._selected_path_id)
+        if path is None or not path.segments:
+            return
+
+        if path.closed:
+            node_pts = [seg.start for seg in path.segments]
+        else:
+            node_pts = [seg.start for seg in path.segments] + [path.segments[-1].end]
+
+        for idx, pt in enumerate(node_pts):
+            handle = _NodeHandleItem(path.id, idx, pt, self)
+            self._scene.addItem(handle)
+            self._node_handles.append(handle)
+
+    def _on_node_handle_moving(self, path_id: str, node_index: int, pos: QPointF) -> None:
+        """Live rubberbanding: rebuild the contour item so lines follow the cursor.
+
+        ``QGraphicsPathItem.setPath()`` alone does not reliably repaint under
+        the view's Y-flip (``scale(1, -1)``).  Replacing the item entirely is
+        cheap and is the same code path ``_draw_contours`` uses, so it is
+        guaranteed to render correctly.
+        """
+        if self._document is None:
+            return
+        try:
+            temp_doc = edits.move_path_node(
+                self._document, path_id, node_index,
+                Point2(pos.x(), pos.y()),
+            )
+        except Exception:
+            return
+        temp_path = temp_doc.get(path_id)
+        if temp_path is None:
+            return
+        points = temp_path.polyline(self._chord_tol)
+        if points.shape[0] < 2:
+            return
+
+        # Build the new QPainterPath from the moved polyline.
+        painter_path = QPainterPath(QPointF(points[0][0], points[0][1]))
+        for x, y in points[1:]:
+            painter_path.lineTo(x, y)
+
+        # --- nuclear replacement: remove old item, create fresh one ---
+        old_item = self._path_items.get(path_id)
+        if old_item is None:
+            return
+
+        # Grab visual properties from the old item before removing it.
+        old_pen = old_item.pen()
+        old_z = old_item.zValue()
+        old_tip = old_item.toolTip()
+
+        self._scene.removeItem(old_item)
+
+        new_item = QGraphicsPathItem(painter_path)
+        new_item.setPen(old_pen)
+        new_item.setZValue(old_z)
+        new_item.setToolTip(old_tip)
+        new_item.setData(0, path_id)
+        self._scene.addItem(new_item)
+        self._path_items[path_id] = new_item
+
+    def _on_node_handle_released(self, path_id: str, node_index: int, pos: QPointF) -> None:
+        """Commit the drag: emit the signal so the app re-analyses."""
+        self.node_moved.emit(path_id, node_index, Point2(pos.x(), pos.y()))
+
     def select_path(self, path_id: str | None) -> None:
         """Select a contour by id, or clear the selection with ``None``.
 
@@ -334,6 +549,7 @@ class DesignCanvas(QGraphicsView):
         self._selected_path_id = path_id
         if path_id is not None:
             self._restyle(path_id, selected=True)
+        self._update_node_handles()
         self.path_selected.emit(path_id)
 
     def _restyle(self, path_id: str, *, selected: bool) -> None:
@@ -379,6 +595,9 @@ class DesignCanvas(QGraphicsView):
                 self.finding_picked.emit(item.finding, item.index)
                 event.accept()
                 return
+            if isinstance(item, _NodeHandleItem):
+                super().mousePressEvent(event)
+                return
             # Not a pin: this might be the start of a pan drag, or a click
             # selecting a contour. Which one it was is only known on release.
             self._press_pos = event.position()
@@ -393,15 +612,53 @@ class DesignCanvas(QGraphicsView):
         if moved > _CLICK_DRAG_THRESHOLD:
             return  # A pan, not a click.
         item = self.itemAt(event.position().toPoint())
+        if isinstance(item, _NodeHandleItem):
+            return  # Tapped a node handle -- preserve contour selection!
+        if self._erase_mode and isinstance(item, QGraphicsPathItem):
+            self._erase_at(item, event.position())
+            return
         path_id = item.data(0) if isinstance(item, QGraphicsPathItem) else None
         self.select_path(path_id)
 
+    def _erase_at(self, item: QGraphicsPathItem, view_pos: QPointF) -> None:
+        path_id = item.data(0)
+        path = self._document.get(path_id) if self._document is not None and path_id else None
+        if path is None:
+            return
+        found = _nearest_segment(path, self.mapToScene(view_pos.toPoint()))
+        if found is None:
+            return
+        segment_index, _ = found
+        self.segment_erased.emit(path_id, segment_index)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            item = self.itemAt(event.position().toPoint())
+            if isinstance(item, _NodeHandleItem):
+                # Let the handle's own mouseDoubleClickEvent handle deletion.
+                super().mouseDoubleClickEvent(event)
+                return
+            if self._node_edit_mode and isinstance(item, QGraphicsPathItem):
+                if self._insert_node_at(item, event.position()):
+                    event.accept()
+                    return
             self.fit()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+    def _insert_node_at(self, item: QGraphicsPathItem, view_pos: QPointF) -> bool:
+        """Add a vertex to the double-clicked line, at the nearest point on it."""
+        path_id = item.data(0)
+        path = self._document.get(path_id) if self._document is not None and path_id else None
+        if path is None:
+            return False
+        found = _nearest_segment(path, self.mapToScene(view_pos.toPoint()))
+        if found is None:
+            return False
+        segment_index, split_point = found
+        self.node_inserted.emit(path_id, segment_index, split_point)
+        return True
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
         self.cursor_moved.emit(None)
